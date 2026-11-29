@@ -8,12 +8,14 @@
 ; 0x03--PUTC---------SCRP--CHAR---****--****--****--****
 ; 0x04--PUTS---------STRP--TERM---SCRP--BASE--****--****
 ; 0x05--DISPLAY------SETT--VALUE--****--****--****--****
+; 0x06--SLEEPM-------TIME--****---****--****--****--****
 
 const HALT    = 0x00
 const GETC    = 0x01
 const PUTC    = 0x03
 const PUTS    = 0x04
 const DISPLAY = 0x05
+const SLEEPM  = 0x06
 
 const nr     = r1
 const return = r1
@@ -45,6 +47,8 @@ pub __syscall:
 	push r13
 	
 	; --------------- SYSCALL CALLING ROUTINES ---------------
+	cmp nr, SLEEPM
+	je sys_sleepm
 	cmp nr, DISPLAY
 	je sys_display
 	cmp nr, GETC
@@ -56,6 +60,9 @@ pub __syscall:
 	
 	jmp sys_invalid
 	
+	sys_sleepm:
+		call __SYSCALL_sleepm
+		jmp end
 	sys_display:
 		call __SYSCALL_display
 		jmp end
@@ -101,6 +108,9 @@ __SYSCALL_getc:
 	
 	__SYSCAL_GETC_NONBLOCK_LOOP:
 		keyboard r13
+		cmp r13, 0x00
+		je __SYSCALL_GETC_RET_FAILURE
+		
 		; Ignoring up event keys
 		lsr r12, r13, 8
 		cmp r12, 0
@@ -203,6 +213,25 @@ __SYSCALL_display:
 	; Return - 0x00 for success, 0x01 for failure
 	screen arg0, arg1
 	mov return, 0x00
+	ret
+
+__SYSCALL_sleepm:
+	; NR--RETURN--ARG0--ARG1--ARG2--ARG3--ARG4--ARG5
+	; 0x06--SLEEPM-------TIME--****---****--****--****--****
+	; Sleep for ARG1 milliseconds
+	; TIME   - Time in milliseconds to sleep
+	; RETURN - Actual time spent sleeping in nano seconds
+	time_0 r13
+	__SYSCALL_sleepm_loop:
+		time_0 r12
+		sub r12, r12, r13
+		div r12, r12, 1000
+		div r12, r12, 1000
+		cmp r12, arg0
+		jb __SYSCALL_sleepm_loop
+	time_0 r12
+	sub r12, r13, r12
+	mov return, r12
 	ret
 	
 __SYSCALL_halt:
