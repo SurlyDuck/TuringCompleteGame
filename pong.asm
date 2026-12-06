@@ -1,3 +1,40 @@
+include OS
+
+; Got stuck on fixed point multiplication
+; Pay attention to the information about dealing with signed number
+;  https://www.allaboutcircuits.com/technical-articles/multiplication-examples-using-the-fixed-point-representation/
+
+; Available syscall
+const HALT    = 0x00
+const GETC    = 0x01
+const PUTC    = 0x03
+const PUTS    = 0x04
+const DISPLAY = 0x05
+const SLEEPM  = 0x06
+
+;Syscall parameters
+const nr     = r1
+const return = r1
+const arg0   = r2
+const arg1   = r3
+const arg2   = r4
+const arg3   = r5
+const arg4   = r6
+const arg5   = r7
+
+; Devices parameters
+const DISPLAY_MODE         = 0x00
+const DISPLAY_OFFSET       = 0x01
+const DISPLAY_FOREGROUND   = 0x02
+const DISPLAY_BACKGROUND   = 0x03
+const DISPLAY_FONT         = 0x02
+const DISPLAY_ASCII_8      = 0x00
+const DISPLAY_ASCII_32     = 0x01
+const DISPLAY_PIXEL_8      = 0x02
+const DISPLAY_PIXEL_32     = 0x03
+const DISPLAY_RESOLUTION   = 0x02
+
+; System call table
 ; NR--RETURN--ARG0--ARG1--ARG2--ARG3--ARG4--ARG5
 ; R1--R1------R2----R3----R4----R5----R6----R7
 
@@ -10,238 +47,455 @@
 ; 0x05--DISPLAY------SETT--VALUE--****--****--****--****
 ; 0x06--SLEEPM-------TIME--****---****--****--****--****
 
-const HALT    = 0x00
-const GETC    = 0x01
-const PUTC    = 0x03
-const PUTS    = 0x04
-const DISPLAY = 0x05
-const SLEEPM  = 0x06
+const GAME_COLOR     = 0x34
+const PAD_WIDTH      = 2
+const PAD_HEIGHT     = 10
+const BALL_RADIUS    = 2 
+const screen_width   = 68
+const screen_height  = 51
+const ball_posx      = r7 ; Q16.16
+const ball_posy      = r8 ; Q16.16
+const pad1_posx      = r9
+const pad1_posy      = r10
+const current_buffer = r11
+const pad0_posx      = r12
+const pad0_posy      = r13
 
-const nr     = r1
-const return = r1
-const arg0   = r2
-const arg1   = r3
-const arg2   = r4
-const arg3   = r5
-const arg4   = r6
-const arg5   = r7
+orig:
+	mov current_buffer, back_buffer
+	call config_screen
+	call init_game
+	call game_loop
+	
+	; The game is over
+	mov nr, HALT
+	syscall
+	
+game_loop:
+	; Logic
+	call get_player_input
+	call move_player_0
+	call move_player_1
+	call move_ball
+	call handle_collisions
+	
+	; Drawing
+	call clear_buffer
+	call draw_pad0
+	call draw_pad1
+	call draw_ball
+	call swap_buffer
+	
+	
+	next_frame:
+	mov nr, SLEEPM
+	mov arg0, 16
+	syscall 
+	
+	jmp game_loop
+	
+	ret
 
+handle_collisions:
+	push r1
+	push r2
+	
+	; Collided with the right border
+	mov r1, ball_posx
+	lsr r1, r1, 16
+	add r1, r1, BALL_RADIUS
+	cmp r1, screen_width
+	jge handle_collisions_with_border
+	
+	; Collided with the left border
+	mov r1, ball_posx
+	lsr r1, r1, 16
+	cmp r1, 0
+	jle handle_collisions_with_border
+	jmp handle_collisions_end
+	
+	handle_collisions_with_border:
+		mov r2, ball_dx
+		
+		load_32 r1, [r2]
+		neg r1, r1
+		store_32 [r2], r1
+		
+		mov r2, ball_speed
+		load_32 r1, [r2]
+		add r1, r1, 0x20
+		store_32 [r2], r1
+		
+		jmp handle_collisions_end
+	
+	handle_collisions_end:
+	pop r2
+	pop r1
+	ret
 
-; --------------- VECTORS ---------------
-; 0x00000000 - user space
-pub _VECTOR_RESET: jmp __OS_START
+move_ball:
+	push r1
+	push r2
+	push r3
+	push r4
+	push r5
+	mov r1, ball_dx
+	load_32 r1, [r1]
+	mov r2, ball_dy
+	load_32 r2, [r2]
+	mov r3, ball_speed
+	load_32 r3, [r3]
+	mov r4, zr
+	
+	mul r4, r1, r3
+	lsr r4, r4, 16
+	add ball_posx, ball_posx, r4
+	mov r4, zr
+	mul r4, r2, r3
+	add ball_posy, ball_posy, r4
+	
+	move_ball_end:
+	pop r5
+	pop r4
+	pop r3
+	pop r2
+	pop r1
+	ret
 
-; 0x00000004
-pub __syscall:
+draw_ball:
+	push r1
 	push r2
 	push r3
 	push r4
 	push r5
 	push r6
-	push r7
-	push r8
-	push r9
-	push r10
-	push r11
-	push r12
-	push r13
 	
-	; --------------- SYSCALL CALLING ROUTINES ---------------
-	cmp nr, SLEEPM
-	je sys_sleepm
-	cmp nr, DISPLAY
-	je sys_display
-	cmp nr, GETC
-	je sys_getc
-	cmp nr, PUTS
-	je sys_puts
-	cmp nr, PUTC
-	je sys_putc
+	lsr r1, ball_posx, 16
+	lsr r2, ball_posy, 16
+	mov r3, BALL_RADIUS
 	
-	jmp sys_invalid
+	mul r5, r2, screen_width
+	add r5, r1, r5
+	add r5, current_buffer, r5
 	
-	sys_sleepm:
-		call __SYSCALL_sleepm
-		jmp end
-	sys_display:
-		call __SYSCALL_display
-		jmp end
-	sys_getc:
-		call __SYSCALL_getc
-		jmp end
-	sys_puts:
-		call __SYSCALL_puts
-		jmp end
-	sys_putc:
-		call __SYSCALL_putc
-		jmp end
-	sys_invalid:
-		call __SYSCALL_halt
-		jmp end
+	mov r6, GAME_COLOR
 	
-	end:
-	pop r13
-	pop r12
-	pop r11
-	pop r10
-	pop r9
-	pop r8
-	pop r7
+	draw_ball_loop_y:
+		cmp r3, 0x00
+		je draw_ball_end
+		mov r4, BALL_RADIUS
+		draw_ball_loop_x:
+			store_8 [r5], r6
+			add r5, r5, 0x01
+			sub r4, r4, 0x01
+			cmp r4, 0x00
+			jne draw_ball_loop_x
+			
+			sub r3, r3, 0x01
+			add r5, r5, screen_width
+			sub r5, r5, BALL_RADIUS
+			jmp draw_ball_loop_y
+			
+	draw_ball_end:
 	pop r6
 	pop r5
 	pop r4
 	pop r3
 	pop r2
-	
+	pop r1
 	ret
 
-__SYSCALL_getc:
-	; NR----NAME---------ARG0--ARG1---ARG2--ARG3--ARG4--ARG5
-	; 0x01--GETC---------BUFR--BLCK---****--****--****--****
-	; Get one character from the keyboard device and store it at BUFR.
-	; Ignores `up event` key
-	; BUFR   - Address in memory to store the character
-	; BLCK   - 0x00 for blocking polling, 0x01 for one reading
-	; Return - 0x00 for success, 0x01 for when theres nothing to read
-	cmp arg1, 0x1
-	jae __SYSCAL_GETC_BLOCK_LOOP
+get_player_input:
+	push r2
+	push r3
 	
-	__SYSCAL_GETC_NONBLOCK_LOOP:
-		keyboard r13
-		cmp r13, 0x00
-		je __SYSCALL_GETC_RET_FAILURE
+	mov r2, last_input
+	mov nr, GETC
+	mov arg0, r2
+	mov arg1, 0x0
+	syscall
+	
+	load_8 r3, [r2]
+	cmp r3, 0x73
+	jb add_player_1_input
+	cmp r3, 0x00
+	je end_player_input
+	
+	add_player_0_input:
+	mov r2, last_input_player_0
+	store_8 [r2], r3
+	jmp end_player_input
+	add_player_1_input:
+	mov r2, last_input_player_1
+	store_8 [r2], r3
+	
+	end_player_input:
+	pop r3
+	pop r2
+	ret
+
+move_player_0:
+	mov r3, last_input_player_0
+	load_8 r3, [r3]
+	cmp r3, 0x73 ; `s`
+	je move_player_0_down
+	cmp r3, 0x77 ; `w`
+	je move_player_0_up
+	ret
+	
+	move_player_0_down:
+		mov r3, screen_height
+		sub r3, r3, PAD_HEIGHT
+		cmp r3, pad0_posy
+		je move_player_0_down_end
 		
-		; Ignoring up event keys
-		lsr r12, r13, 8
-		cmp r12, 0
-		je __SYSCAL_GETC_NONBLOCK_LOOP
+		add pad0_posy, pad0_posy, 1
 		
-		store_8 [arg0], r13
-		cmp r13, 0
-		je __SYSCALL_GETC_RET_FAILURE
-		jmp __SYSCALL__GETC_RET_SUCESS
+		move_player_0_down_end:
+		ret
+	move_player_0_up:
+		cmp pad0_posy, 0x00
+		je move_player_0_up_end
 		
-	__SYSCAL_GETC_BLOCK_LOOP:
-		keyboard r13
-		cmp r13, 0x00
-		je __SYSCAL_GETC_BLOCK_LOOP
+		sub pad0_posy, pad0_posy, 1
 		
-		; Ignoring up event keys
-		lsr r12, r13, 8
-		cmp r12, 0
-		je __SYSCAL_GETC_BLOCK_LOOP
+		move_player_0_up_end:
+		ret
+
+move_player_1:
+	mov r3, last_input_player_1
+	load_8 r3, [r3]
+	cmp r3, 0x03 ; `down arrow key`
+	je move_player_1_down
+	cmp r3, 0x01 ; `up arrow key`
+	je move_player_1_up
+	ret
+	
+	move_player_1_down:
+		mov r3, screen_height
+		sub r3, r3, PAD_HEIGHT
+		cmp r3, pad1_posy
+		je move_player_1_down_end
 		
-		store_8 [arg0], r13
-		cmp r13, 0
-		je __SYSCALL_GETC_RET_FAILURE
-		jmp __SYSCALL__GETC_RET_SUCESS
+		add pad1_posy, pad1_posy, 1
 		
+		move_player_1_down_end:
+		ret
+	move_player_1_up:
+		cmp pad1_posy, 0x00
+		je move_player_0_up_end
 		
-	__SYSCALL__GETC_RET_SUCESS:
-		mov return, 0x00
+		sub pad1_posy, pad1_posy, 1
+		
+		move_player_1_up_end:
+		ret
+
+draw_pad0:
+	push r1
+	push r2
+	push r3
+	push r4
+	push r5
+	
+	mov r1, PAD_WIDTH
+	mov r2, PAD_HEIGHT
+	mov r3, current_buffer ; Screen pointer
+		
+	mov r4, pad0_posy
+	mul r4, r4, screen_width
+	add r4, r4, pad0_posx
+	add r3, r4, r3
+	
+	mov r5, GAME_COLOR ; Pad color
+	draw_pad0_loop_y:
+		cmp r2, 0
+		je draw_pad0_end
+	
+		draw_pad0_loop_x:
+			store_8 [r3], r5
+			add r3, r3, 1
+			sub r1, r1, 1
+			cmp r1, 0
+			jne draw_pad0_loop_x
+			
+			sub r2, r2, 1
+			sub r3, r3, PAD_WIDTH
+			add r3, r3, screen_width
+			mov r1, PAD_WIDTH
+			jmp draw_pad0_loop_y
+	draw_pad0_end:
+		pop r5
+		pop r4
+		pop r3
+		pop r2
+		pop r1
 		ret
 		
-	__SYSCALL_GETC_RET_FAILURE:
-		mov return, 0x01
+draw_pad1:
+	push r1
+	push r2
+	push r3
+	push r4
+	push r5
+	
+	mov r1, PAD_WIDTH
+	mov r2, PAD_HEIGHT
+	mov r3, current_buffer ; Screen pointer
+		
+	mov r4, pad1_posy
+	mul r4, r4, screen_width
+	add r4, r4, pad1_posx
+	add r3, r4, r3
+	
+	mov r5, GAME_COLOR ; Pad color
+	draw_pad1_loop_y:
+		cmp r2, 0
+		je draw_pad1_end
+	
+		draw_pad1_loop_x:
+			store_8 [r3], r5
+			add r3, r3, 1
+			sub r1, r1, 1
+			cmp r1, 0
+			jne draw_pad1_loop_x
+			
+			sub r2, r2, 1
+			sub r3, r3, PAD_WIDTH
+			add r3, r3, screen_width
+			mov r1, PAD_WIDTH
+			jmp draw_pad1_loop_y
+	draw_pad1_end:
+		pop r5
+		pop r4
+		pop r3
+		pop r2
+		pop r1
+		ret
+
+init_game:
+	push r1
+	push r2
+	push r3
+	mov r1, screen_height
+	div r1, r1, 2
+	mov r2, PAD_HEIGHT
+	div r2, r2, 2
+	mov r3, BALL_RADIUS
+	div r3, r3, 2
+	
+	mov pad1_posx, screen_width
+	sub pad1_posx, pad1_posx, PAD_WIDTH 
+	mov pad1_posy, r1
+	sub pad1_posy, pad1_posy, r2
+	
+	mov pad0_posx, 0
+	mov pad0_posy, r1
+	sub pad0_posy, pad0_posy, r2
+	
+	mov ball_posx, screen_width
+	div ball_posx, ball_posx, 2
+	sub ball_posx, ball_posx, r3
+	lsl ball_posx, ball_posx, 16
+	mov ball_posy, r1
+	sub ball_posy, ball_posy, r3
+	lsl ball_posy, ball_posy, 16
+	
+	pop r3
+	pop r2
+	pop r1
+
+swap_buffer:
+	push nr
+	push arg0
+	push arg1
+	push r13
+	push r12
+	
+	mov nr, DISPLAY
+	mov arg0, DISPLAY_OFFSET
+	mov arg1, current_buffer
+	syscall
+	
+	mov r13, front_buffer
+	mov r12, back_buffer
+	
+	cmp r13, current_buffer
+	je swap_1
+	cmp r12, current_buffer
+	je swap_2
+	
+	swap_1: 
+		mov current_buffer, back_buffer
+		jmp swap_end
+	swap_2:
+		mov current_buffer, front_buffer
+		jmp swap_end
+	swap_end:
+		pop r12
+		pop r13
+		pop arg1
+		pop arg0
+		pop nr
 		ret
 	
+; I need to improve this subroutine
+; The machine can clear 32 bits instead of 8 at a time
+; but doing so may overshoot the memory buffer
+clear_buffer:
+	push r1
+	push r2
+	push r3
+	
+	and r1, r1, 0x00
+	add r1, r1, screen_width
+	mul r1, r1, screen_height
+	
+	mov r2, current_buffer
+	add r2, r2, r1
+	sub r2, r2, 1
+	mov r3, current_buffer
 
-__SYSCALL_gets:
-
-__SYSCALL_putc:
-	; 0x03--PUTC---------STRP--CHAR---****--****--****--****
-	; Copy one character to STRP
-	; SCRP   - Screen pointer, char destination
-	; CHAR   - character to be copied to SCRP
-	; Return - 0x00 on success, 0x01 on error
-	store_8 [arg0], arg1
-	mov return, 0x00
+	clear_buffer_loop:
+		store_8 [r2], zr
+		sub r2, r2, 1
+		cmp r2, r3
+		jne clear_buffer_loop
+		store_8 [r2], zr
+	
+	pop r3
+	pop r2
+	pop r1
 	ret
 
-__SYSCALL_puts:
-	; 0x04--PUTS---------STRP--TERM---SCRP--BASE--****--****
-	; Copy a string of characters pointed by STRP to SCRP.
-	; Supports some escape codes, but expects a 96x40 character screen
-	; STRP   - String pointer
-	; TERM   - Character indicating end of string
-	; SCRP   - Screen pointer, destination of the string
-	; BASE   - Optional screen pointer base. For handling escape codes
-	; Return - Amount of characters written to SCRP
-	and r12, r12, 0x00 ; Characters written count
-	__SYSCALL_puts_loop:
-		load_8 r13, [arg0]
-		cmp r13, arg1
-		je __SYSCALL_puts_end
-		
-		cmp r13, 0x0A
-		je __SYSCALL_puts_linefeed
-		
-		add r12, r12, 0x1
-		
-		store_8 [arg2], r13
-		;cmp r12, arg1          ;This syscall used to accept predefined size strings
-		;jae __SYSCALL_puts_end
-		
-		add arg2, arg2, 0x01
-		add arg0, arg0, 0x01
-		jmp __SYSCALL_puts_loop
+config_screen:
+	mov nr, DISPLAY
+	mov arg0, DISPLAY_MODE
+	mov arg1, DISPLAY_PIXEL_8
+	syscall
 	
-	; ---- ESCAPE CODES ----
-	__SYSCALL_puts_linefeed:
-		mov r10, arg2
-		sub r10, r10, arg3
-		mod r10, r10, 96
-		mov r9, 96
-		sub r9, r9, r10
-		add arg2, arg2, r9
-		add r12, r12, r9
+	mov nr, DISPLAY
+	mov arg0, DISPLAY_RESOLUTION
+	mov arg1, 16 ;68 x 51
+	syscall
 	
-		add arg0, arg0, 0x01
-		jmp __SYSCALL_puts_loop
-		
+	mov nr, DISPLAY
+	mov arg0, DISPLAY_OFFSET
+	mov arg1, front_buffer
+	syscall
 	
-	__SYSCALL_puts_end:
-		mov return, r12
-		ret
-		
-__SYSCALL_display:
-	; NR----NAME---------ARG0--ARG1---ARG2--ARG3--ARG4--ARG5
-	; 0x05--DISPLAY------SETT--VALUE--****--****--****--****
-	; Change value of screen setting
-	; SETT   - Screen setting to be changed
-	; VALUE  - New value for the screen setting
-	; Return - 0x00 for success, 0x01 for failure
-	screen arg0, arg1
-	mov return, 0x00
 	ret
 
-__SYSCALL_sleepm:
-	; NR--RETURN--ARG0--ARG1--ARG2--ARG3--ARG4--ARG5
-	; 0x06--SLEEPM-------TIME--****---****--****--****--****
-	; Sleep for ARG1 milliseconds
-	; TIME   - Time in milliseconds to sleep
-	; RETURN - Actual time spent sleeping in nano seconds
-	time_0 r13
-	__SYSCALL_sleepm_loop:
-		time_0 r12
-		sub r12, r12, r13
-		div r12, r12, 1000
-		div r12, r12, 1000
-		cmp r12, arg0
-		jb __SYSCALL_sleepm_loop
-	time_0 r12
-	sub r12, r13, r12
-	mov return, r12
-	ret
-	
-__SYSCALL_halt:
-	; NR----NAME---------ARG0--ARG1---ARG2--ARG3--ARG4--ARG5
-	; 0x00--HALT---------****--****---****--****--****--****
-	; Just halts execution.
-	nop
-	nop
-	jmp __SYSCALL_halt
+ball_dx: U32 0xFFFF0000;0x10000
+ball_dy: U32 0x00
+ball_speed: U32 0x8000
 
-; User code starts here
-__OS_START:
+last_input: U8 0x00
+last_input_player_0: U8 0x00
+last_input_player_1: U8 0x00
+
+front_buffer:
+U27744 0x0
+
+back_buffer:
+U27744 0x0
 
