@@ -1,9 +1,5 @@
 include OS
 
-; Got stuck on fixed point multiplication
-; Pay attention to the information about dealing with signed number
-;  https://www.allaboutcircuits.com/technical-articles/multiplication-examples-using-the-fixed-point-representation/
-
 ; Available syscall
 const HALT    = 0x00
 const GETC    = 0x01
@@ -53,8 +49,8 @@ const PAD_HEIGHT     = 10
 const BALL_RADIUS    = 2 
 const screen_width   = 68
 const screen_height  = 51
-const ball_posx      = r7 ; Q16.16
-const ball_posy      = r8 ; Q16.16
+const ball_posx      = r7 ; Q8.8
+const ball_posy      = r8 ; Q8.8
 const pad1_posx      = r9
 const pad1_posy      = r10
 const current_buffer = r11
@@ -99,36 +95,48 @@ game_loop:
 handle_collisions:
 	push r1
 	push r2
+	push r3
 	
-	; Collided with the right border
+	; Collided with the right border ? 
 	mov r1, ball_posx
-	lsr r1, r1, 16
+	lsr r1, r1, 8
 	add r1, r1, BALL_RADIUS
 	cmp r1, screen_width
+	sub r1, r1, BALL_RADIUS
 	jge handle_collisions_with_border
 	
-	; Collided with the left border
-	mov r1, ball_posx
-	lsr r1, r1, 16
+	; Collided with the left border ?
 	cmp r1, 0
 	jle handle_collisions_with_border
-	jmp handle_collisions_end
+	
+	; Collided with right pad ?
+	handle_collisions_check_0:
+	mov r2, screen_width
+	sub r2, r2, PAD_WIDTH
+	sub r2, r2, 1 ; ??? I don't think I should be doing this, but it works
+	add r1, r1, BALL_RADIUS
+	cmp r1, r2
+	jbe handle_collisions_end
+	
+	jmp handle_collisions_with_border
+	
+	handle_collisions_check_1:
 	
 	handle_collisions_with_border:
 		mov r2, ball_dx
-		
-		load_32 r1, [r2]
+		load_16 r1, [r2]
 		neg r1, r1
-		store_32 [r2], r1
+		store_16 [r2], r1
 		
 		mov r2, ball_speed
-		load_32 r1, [r2]
-		add r1, r1, 0x20
-		store_32 [r2], r1
-		
+		load_16 r1, [r2]
+		add r1, r1, 0x40
+		store_16 [r2], r1
 		jmp handle_collisions_end
+	handle_collisions_with_pads:
 	
 	handle_collisions_end:
+	pop r3
 	pop r2
 	pop r1
 	ret
@@ -140,19 +148,41 @@ move_ball:
 	push r4
 	push r5
 	mov r1, ball_dx
-	load_32 r1, [r1]
+	load_16 r1, [r1]
 	mov r2, ball_dy
-	load_32 r2, [r2]
+	load_16 r2, [r2]
 	mov r3, ball_speed
-	load_32 r3, [r3]
+	load_16 r3, [r3]
 	mov r4, zr
 	
+	; signed extended ball_dx/dy and ball_speed before multiplying and scaling it
+	sign_extend_dx:
+	lsr r4, r1, 15
+	cmp r4, 0 
+	je sign_extend_speed
+	mov r4, extended_or_value
+	load_32 r4, [r4]
+	or r1, r1, r4
+	
+	sign_extend_speed:
+	mov r4, zr
+	lsr r4, r3, 15
+	cmp r4, 0 
+	je sign_extended_dy
+	mov r4, extended_or_value
+	load_32 r4, [r4]
+	or r3, r3, r4
+	
+	sign_extended_dy:
+	; TODO
+	
 	mul r4, r1, r3
-	lsr r4, r4, 16
+	asr r4, r4, 8
 	add ball_posx, ball_posx, r4
 	mov r4, zr
-	mul r4, r2, r3
-	add ball_posy, ball_posy, r4
+	; TODO: dy
+	;mul r4, r2, r3
+	;add ball_posy, ball_posy, r4
 	
 	move_ball_end:
 	pop r5
@@ -170,8 +200,8 @@ draw_ball:
 	push r5
 	push r6
 	
-	lsr r1, ball_posx, 16
-	lsr r2, ball_posy, 16
+	lsr r1, ball_posx, 8
+	lsr r2, ball_posy, 8
 	mov r3, BALL_RADIUS
 	
 	mul r5, r2, screen_width
@@ -395,10 +425,10 @@ init_game:
 	mov ball_posx, screen_width
 	div ball_posx, ball_posx, 2
 	sub ball_posx, ball_posx, r3
-	lsl ball_posx, ball_posx, 16
+	lsl ball_posx, ball_posx, 8
 	mov ball_posy, r1
 	sub ball_posy, ball_posy, r3
-	lsl ball_posy, ball_posy, 16
+	lsl ball_posy, ball_posy, 8
 	
 	pop r3
 	pop r2
@@ -485,9 +515,13 @@ config_screen:
 	
 	ret
 
-ball_dx: U32 0xFFFF0000;0x10000
-ball_dy: U32 0x00
-ball_speed: U32 0x8000
+; Q8.8
+ball_dx: U16 0x100 ;0xFF00
+ball_dy: U16 0x00
+ball_speed: U16 0x80
+
+; Using this value to sign extended a signed negative number
+extended_or_value: U32 0xFFFF0000
 
 last_input: U8 0x00
 last_input_player_0: U8 0x00
